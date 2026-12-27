@@ -5264,6 +5264,122 @@ function makeChunk(index) {
 
 </script>
     <script>
+// One decision per rival per simulation step. Distances are metres, speeds are m/s.
+// A straight overtake takes time. Check the moving traffic at the destination
+// before committing, not just the empty road beside the car right now.
+function clearPass(car, lane, traffic) {
+  for (const other of traffic) {
+    if (other === car || other.finish || Math.abs(other.height - car.height) > 1.3) continue;
+    if (other === player && crash.ghost) continue;
+    const gap = other.s - car.s;
+    const ahead = gap + (other.v - car.v) * 0.7;
+    if (Math.max(gap, ahead) < -6 || Math.min(gap, ahead) > 14) continue;
+    const projectedX = other.x + clamp(other.vx * 0.45, -2, 2);
+    if (Math.abs(lane - projectedX) < 2.55 || Math.abs(lane - other.x) < 2.3) return false;
+    if (other.passUntil > raceClock && Math.abs(other.passLane - lane) < 2.55) return false;
+  }
+  return true;
+}
+
+function chooseLine(car, traffic, preferred) {
+  const edge = roadWidth - 2;
+  const intent = car.passUntil > raceClock ? car.passLane : preferred;
+  let lead = null;
+  let gap = Infinity;
+  const reach = clamp(9 + car.v * 0.24, 13, 31);
+  for (const other of traffic) {
+    if (other === car || other.finish || Math.abs(other.height - car.height) > 1.3) continue;
+    if (other === player && crash.ghost) continue;
+    const distance = other.s - car.s;
+    if (distance <= 0 || distance >= gap || distance > reach) continue;
+    const lateral = other.x - car.x;
+    if (Math.abs(lateral) > 2.52 && Math.abs(other.x - intent) > 2.36) continue;
+    lead = other;
+    gap = distance;
+  }
+  if (!lead) return clamp(intent, -edge, edge);
+
+  const closing = car.v - lead.v;
+  if (closing > 0.45 || gap < 10) {
+    // Prefer the shorter move. A committed pass avoids weaving on adjacent ticks.
+    const side = car.x < lead.x ? -1 : 1;
+    const options = [lead.x + 3.5 * side, lead.x - 3.5 * side];
+    if (car.passUntil > raceClock) options.unshift(car.passLane);
+    for (const lane of options) {
+      if (Math.abs(lane) > edge || Math.abs(lead.x - lane) < 2.55) continue;
+      if (!clearPass(car, lane, traffic)) continue;
+      if (lane !== car.passLane || car.passUntil <= raceClock) {
+        car.passLane = lane;
+        car.passUntil = raceClock + 1.15;
+      }
+      if (Math.abs(car.x - lead.x) >= 2.18) return lane;
+      // Hold the chosen line but slow down until we are actually alongside.
+      break;
+    }
+  }
+  if (Math.abs(car.x - lead.x) < 2.2) {
+    // Limit closing speed only if both cars occupy the same line.
+    car.followSpeed = Math.max(0, lead.v + (gap - 6.4) * 1.65);
+  }
+  if (car.passUntil > raceClock) return car.passLane;
+  return Math.abs(car.x - lead.x) > 2.3 ? car.x : car.lane;
+}
+
+function pilot(car, dt, traffic) {
+  const { index: i, s, x } = car;
+  if (car.finish) {
+    car.v = damp(car.v, 0, 1.6, dt);
+    car.vx *= 0.97;
+    move(car, dt);
+    return;
+  }
+
+  // Set up for the next bend while keeping the starting grid stable.
+  const bend = curve(s + 11);
+  const look = curve(s + clamp(car.v * 0.75, 15, 62));
+  const apex = clamp(bend * 75 - look * 46, -1.45, 1.45);
+  const preferred = [-5.83, -1.99, 1.99, 5.83][(Math.floor((s + i * 80) / 520) * 3 + i * 7 + 2) % 4];
+  if (s > 85) car.lane = damp(car.lane, clamp(preferred + apex, -6.35, 6.35), 0.84, dt);
+  car.followSpeed = Infinity;
+  let target = chooseLine(car, traffic, car.lane + 0.32 * sin(s * 0.021 + i));
+  target = protectSpace(car, traffic, target);
+  const pace = [-9.5, 3.3, 9][config.skill] + (save.mode === 0 ? min(16, save.event * 0.42) - 2 : 0);
+  let desired = 62.5 + pace + 2.35 * i + sin(s * 0.009 + 2 * i) * 2.25 - min(14, abs(bend) * 381);
+  if (s > 120) desired += clamp((player.s - s) * 0.014, 0, 3.2);
+  // Save boosts for an open stretch. Pads still work in corners.
+  if (Math.abs(look) < 0.009 && !Number.isFinite(car.followSpeed) &&
+      floor((s + i * 178) / 108) % 8 === 4) car.boost = max(car.boost, 0.16);
+  if (car.boost) desired += 14.3;
+  desired = min(desired, cornerPace(s), car.followSpeed);
+  const accel = (12.9 + i * 0.53 + config.skill * 1.12) * (1 - car.v / 157);
+  const braking = car.followSpeed < car.v ? 27 : 12;
+  car.v = max(0, car.v + clamp(desired - car.v, -braking * dt, accel * dt));
+  car.vx = damp(car.vx, clamp((target - x) * 1.85, -5.75, 5.75) * clamp(car.v / 12), 6, dt);
+  car.slip = damp(car.slip, car.vx * 0.009 + bend * 1.83, 5, dt);
+  move(car, dt);
+}
+
+
+// Do not cut across a car already alongside or approaching quickly from behind.
+// Reserve space on both sides even when the driver ahead changes their mind.
+function protectSpace(car, traffic, target) {
+  let left = -roadWidth + 1.5, right = roadWidth - 1.5;
+  for (const other of traffic) {
+    if (car === other || other.finish || abs(other.height - car.height) > 1.3) continue;
+    if (other === player && crash.ghost) continue;
+    const gap = other.s - car.s;
+    const closing = (other.v - car.v) * 0.65;
+    if (gap > 6.4 || gap < -7.3 - clamp(closing, 0, 24)) continue;
+    const dx = other.x - car.x;
+    if (abs(dx) < 1.6 && abs(gap) > 5) continue;
+    if (dx > 0) right = min(right, other.x - 2.48);
+    else left = max(left, other.x + 2.48);
+  }
+  return left <= right ? clamp(target, left, right) : car.x;
+}
+
+</script>
+    <script>
 // CRASH & RECOVERY • Edit the times here, in seconds. The first 0.5 s is
 // included in the 2.5 s wreck. Pausing the race freezes all of these clocks.
 const CRASH_SETTINGS = {
@@ -5359,7 +5475,9 @@ function initCar(index, skin, paint, x, s) {
     air: false,
     airStart: 0,
     inv: 0,
-    bump: 0,
+    passUntil: 0,
+    passLane: x,
+    followSpeed: Infinity,
     slipstream: false,
     progress: 0,
     finish: 0,
@@ -5498,7 +5616,7 @@ function move(car, dt) {
   if (car.player && !car.air && !crash.shielded) {
     const rail = clamp((abs(car.x) - (edge - .85)) / .79);
     // Continuous tyre scrub is independent of the bump cooldown.
-    car.v = max(0, car.v - rail * rail * (17 + max(0, car.v - 44) * 1.42) * dt);
+    car.v = max(0, car.v - rail * rail * (min(17, car.v * 0.6) + max(0, car.v - 44) * 1.42) * dt);
   }
   if (abs(car.x) > edge) {
     let n = Math.sign(car.x);
@@ -5519,7 +5637,9 @@ function move(car, dt) {
         car.boost = 0;
       }
       car.x = n * (edge - 0.12);
-      car.vx = -n * min(8, abs(car.vx) * 0.53 + 2);
+      // A glancing rub should not catapult a driver back into traffic.
+      // Deflect in proportion to the incoming lateral speed.
+      car.vx = -n * min(6, max(0, n * car.vx) * 0.46 + min(2, car.v * 0.16));
       car.steer *= 0.45;
       car.slip *= 0.3;
     }
@@ -5534,51 +5654,6 @@ function move(car, dt) {
     if (car.player) finishTime = car.finish;
   }
 }
-function pilot(car, dt) {
-  let { index: i, s, x } = car;
-  let period = floor((s + 80 * i) / 281),
-    speed = [-9.5, 3.3, 9][config.skill] + (save.mode === 0 ? min(16, save.event * 0.42) - 2 : 0);
-  if (car.finish) {
-    car.v = damp(car.v, 0, 1.6, dt);
-    car.vx *= 0.97;
-    move(car, dt);
-    return;
-  }
-  let lane = [-5.83, -1.99, 1.99, 5.83][(period * 3 + i * 7 + 2) % 4];
-  if (s > 78) car.lane = damp(car.lane, lane, 1.1, dt);
-  let target = car.lane + 0.61 * sin(s * 0.021 + i),
-    block = false;
-  for (let other of [player, ...rivals]) {
-    if (other === car || abs(other.height - car.height) > 1.3) continue;
-    if (other === player && crash.ghost) continue;
-    let gap = other.s - s,
-      lat = x - other.x;
-    if (gap > 0 && gap < 18 && abs(lat) < 2.66) {
-      if (gap < 6 && abs(lat) < 2.01) {
-        car.v = min(car.v, other.v * 0.976);
-        block = true;
-      }
-      let pass = other.x > 4 ? -1 : other.x < -4 ? 1 : lat >= 0 ? 1 : -1;
-      target = other.x + pass * 3.5;
-    }
-  }
-  const bend = curve(s + 11);
-  let desired = 62.5 + speed + 2.35 * i + sin(s * 0.009 + 2 * i) * 2.25 - min(14, abs(bend) * 381);
-  // The player cannot slow the field down by letting it pull ahead.
-  if (s > 120) desired += clamp((player.s - s) * .014, 0, 3.2);
-  if (floor((s + i * 178) / 108) % 8 === 4) car.boost = max(car.boost, 0.16);
-  if (car.boost) desired += 14.3;
-  desired = min(desired, cornerPace(s));
-  car.v += clamp(
-    desired - car.v,
-    -12 * dt,
-    (12.9 + i * 0.53 + config.skill * 1.12) * (1 - car.v / 157) * dt
-  );
-  car.v = max(0, car.v);
-  car.vx = damp(car.vx, clamp((target - x) * 1.6, -5.4, 5.4) * clamp(car.v / 12), 6, dt);
-  car.slip = damp(car.slip, car.vx * 0.009 + bend * 1.83, 5, dt);
-  move(car, dt);
-}
 function drive(dt, control) {
   const a = player,
     spec = carStats,
@@ -5588,9 +5663,11 @@ function drive(dt, control) {
   // give fine corrections while a held key still reaches full lock.
   const response = [.78, 1, 1.26][config.response] || 1;
   const fast = clamp((a.v - 20) / 85);
-  const shaped = turn * (.79 + .21 * turn * turn);
+  // At speed, reduce the sensitivity of small wheel movements. Full lock is unchanged.
+  const precision = 0.21 + 0.16 * fast;
+  const shaped = turn * (1 - precision + precision * turn * turn);
   const changing = Math.sign(turn) !== Math.sign(a.steer);
-  const rate = !turn ? 19 : changing ? 18 : lerp(12.4, 8.6, fast) * response;
+  const rate = !turn ? 19 : changing ? 18 : lerp(12.4, 8.1, fast) * response;
   a.steer = damp(a.steer, shaped, rate, dt);
   if (!turn && abs(a.steer) < .002) a.steer = 0;
   let bend = curve(a.s + 4),
@@ -5678,8 +5755,10 @@ function contacts() {
     if (abs(x) >= 2.08 || abs(z) >= 4.59 || abs(o.height - a.height) > 1.18) continue;
     let n = Math.sign(x || 0.1);
     // Measure the speed into the other car, not the number on the speedometer.
+    // An offset rear-quarter clip transfers less energy than a square hit.
+    const overlap = clamp((2.08 - abs(x)) / 1.3);
     const frontOrBack = abs(z) > 3.1 && abs(x) < 1.64 &&
-      Math.sign(z)*(a.v-o.v) >= CRASH_SETTINGS.rearClosingSpeed;
+      Math.sign(z) * (a.v - o.v) * overlap >= CRASH_SETTINGS.rearClosingSpeed;
     const side = abs(z) <= 3.1 && n*(a.vx-o.vx) >= CRASH_SETTINGS.sideClosingSpeed;
     if (frontOrBack || side) {
       crash.start(n,false);
@@ -5714,7 +5793,11 @@ function tick(realDt, control) {
   const dt = realDt * crash.timeScale();
   raceClock += realDt;
   signalTime = max(0, signalTime - realDt);
-  if (live.racing) live.glide(realDt); else for (let o of rivals) pilot(o, dt);
+  if (live.racing) live.glide(realDt);
+  else if (rivals.length) {
+    const traffic = [player, ...rivals];
+    for (const opponent of rivals) pilot(opponent, dt, traffic);
+  }
   if (crash.active) {
     crash.advance(realDt,dt);
   } else {
@@ -8202,7 +8285,7 @@ function tourHUD() {
 </script>
     <script>
 // Static hosting. Keep saves local and open the live service only by choice.
-// If your live address changes, update it here and run node tools/build.cjs.
+// If your live address changes, update it here and run npm run build.
 const live = (() => {
   const serviceURL = 'https://overdrive-horizon-live-26.newcrust512.chatgpt.site/';
   function cameraLabel() {

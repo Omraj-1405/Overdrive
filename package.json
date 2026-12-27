@@ -1,0 +1,12 @@
+{
+  "name": "overdrive-horizon",
+  "private": true,
+  "description": "A WebGL 2 arcade racer for desktop and mobile browsers",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.cjs",
+    "test": "node tests/run.cjs"
+  }
+}
