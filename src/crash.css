@@ -1,0 +1,32 @@
+
+/* Recovery status uses the same space as the regular race notices. */
+#hud #notice:is([data-phase="wreck"],[data-phase="shield"]) {
+  padding: .47em 1.25em .5em 1.08em;
+  background: linear-gradient(100deg,#080c19fa,#111622ed);
+  font: italic 900 clamp(14px,1.36vw,24px)/1 'Arial Black',Arial,sans-serif;
+  text-shadow: 0 1px 3px #000a;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .045em;
+  transform: translate(-50%,-50%) skew(-10deg);
+  border-left: .25em solid currentColor;
+  box-shadow: inset 0 1px 0 #ffffff18, 0 4px 22px #03051233;
+  min-width: 10.6em;
+  text-align: center;
+}
+#notice:is([data-phase="wreck"],[data-phase="shield"])::before,
+#notice:is([data-phase="wreck"],[data-phase="shield"])::after {
+  position:absolute; content:""; background:currentColor;
+}
+#notice:is([data-phase="wreck"],[data-phase="shield"])::before {
+  width:.14em; height:100%; top:0; left:-.58em; box-shadow:-.3em 0 0;
+}
+#notice:is([data-phase="wreck"],[data-phase="shield"])::after {
+  left:0; bottom:0; width:var(--left); height:2px;
+}
+#hud:has(#notice[data-phase="wreck"]) :is(#camera,#touch,#gauge,#fuel) {
+  opacity:.26;
+  pointer-events:none;
+}
+@media (max-height:500px) {
+  #hud #notice:is([data-phase="wreck"],[data-phase="shield"]) {top:27%;font-size:12px}
+}
