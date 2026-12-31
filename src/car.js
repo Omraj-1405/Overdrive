@@ -393,7 +393,10 @@ function makeCar(id, kit = 0, damageSide = 0) {
       Q = pt(0.883, 0.8, 0.62);
     b.face(A, B, M, L, body, 1);
     b.face(B, D, N, M, body, 1);
-    b.face(L, M, N, Q, windowGlass, 2);
+    b.smooth(L, M, N, Q,
+      norm([sign, .40, -.26]), norm([sign, .65, -.23]),
+      norm([sign, .61, .13]), norm([sign, .38, .12]), windowGlass, 2);
+    b.beam(M, N, .012, 0x697680, 3, 4);
     b.tri(N, P, Q, windowGlass, 2);
     b.face(D, E, P, N, body, 1);
     b.tri(P, E, Q, body, 1);
@@ -402,7 +405,11 @@ function makeCar(id, kit = 0, damageSide = 0) {
     b.beam(L, Q, 0.016, carbon);
     b.beam(N, pt(0.872, 0.797, 0.444), 0.016, carbon);
     b.face(pt(0, 1.254, -0.24), B, A, pt(0, 0.717, -1.14), windowGlass, 2);
-    b.face(pt(0, 1.254, -0.24), B, D, pt(0, 1.234, 0.51), rs ? carbon : body, rs ? 3 : 1);
+    // A shallow crown catches a moving ribbon of light across the roof.
+    const roofN = (side, back) => norm([sign * side, 1, back]);
+    b.smooth(pt(0, 1.254, -0.24), B, D, pt(0, 1.234, 0.51),
+      roofN(0, -.085), roofN(.23, -.085), roofN(.29, .15), roofN(0, .15),
+      rs ? carbon : body, rs ? 3 : 1);
     b.face(pt(0, 1.235, 0.508), D, pt(0.733, 0.866, 1.62), pt(0, 0.866, 1.62), windowGlass, 2);
     b.face(D, E, pt(0.883, 0.91, 1.688), pt(0.733, 0.866, 1.62), body, 1);
     b.beam(pt(0.655, 1.177, 0.523), pt(0.74, 0.855, 1.71), 0.032, carbon, 3);
@@ -562,6 +569,7 @@ function makeCar(id, kit = 0, damageSide = 0) {
     let z = 0.7 + j * 0.166,
       y = 1.23 - (z - 0.51) * 0.33;
     b.box(0, y, z, 1.325 + j * 0.01, 0.027, 0.095, 0x141822, 3);
+    b.box(0, y + .009, z + .048, 1.315 + j * .01, .008, .006, 0x526272, 3);
   }
   b.box(0, 0.835, 1.844, 1.293, 0.04, 0.271, carbon, 3);
   for (let j = 0; j < 4; j++) b.box(0, 0.86, 1.734 + j * 0.071, 1.217, 0.022, 0.044, trim);
@@ -609,6 +617,12 @@ shadowSoft.face(
 shadowSoft.upload();
 function drawCar(car) {
   let { rot, pos, skin, paint, spin, steer, player } = car;
+  // Place the light at the same interval as the posts or tunnel fixtures.
+  const inside = area(car.s) === 'tunnel', span = inside ? 8 : 40;
+  const station = round(localS(car.s) / span) * span;
+  const lamp = at(station, inside ? 0 : clamp(car.x, -6.8, 6.8), inside ? 6.95 : 7.77);
+  if (!inside && (station === 0 || station >= theme.length)) lamp[1] += 40;
+  gl.uniform4f(uniforms.laneLight, ...lamp, inside ? 1 : 0);
   if (player && crash.shielded) gl.uniform1f(uniforms.shieldPulse, crash.pulse());
   meshFor(car).body.draw(pos, rot, paints[paint]);
   for (let j = 0; j < 2; j++) {
@@ -618,6 +632,41 @@ function drawCar(car) {
     (player ? wheels : botWheels).draw(add(w, offset), rim);
   }
   if (player && crash.shielded) gl.uniform1f(uniforms.shieldPulse, 0);
+}
+// Cast a soft, swept body silhouette away from the sun. Work in track space
+// to keep the shadow on slopes and clip it against the kerbs at tight turns.
+const sunShadows = new Model();
+function castBodyShadows(cars) {
+  if (theme.night || theme.zone === 6) return;
+  for (const car of cars) {
+    if (car.s - player.s > 110 || area(car.s) === 'tunnel') continue;
+    const a = yawAt(car.s), light = theme.sun;
+    const reach = min(4.8, .94 / max(.1, light[1]));
+    const lateral = -dot(light, [cos(a), 0, sin(a)]) * reach;
+    const along = -dot(light, [sin(a), 0, -cos(a)]) * reach;
+    const length = Math.hypot(lateral, along);
+    const dx = lateral / length, ds = along / length;
+    const width = 1.08 * abs(ds) + 2.05 * abs(dx);
+    const fade = 1 - clamp(car.height * .34);
+    if (!fade) continue;
+    const foot = (k, t) => {
+      const distance = t * (length + 1.3) + car.height * .73;
+      const wide = k * width * (1 - .38 * t);
+      return at(car.s + ds * distance + dx * wide,
+        clamp(car.x + dx * distance - ds * wide, -roadWidth, roadWidth), .028);
+    };
+    for (const [from,to] of [[0,.7],[.7,1]]) {
+      const alpha = t => (t === 1 ? 0 : 1-.36*t)*fade;
+      for (const [l,r] of [[-1,-.78],[-.78,.78],[.78,1]]) {
+        const a=foot(l,from), b=foot(r,from), c=foot(r,to), d=foot(l,to);
+        const ink=0x111024, left=abs(l)===1?0:1, right=abs(r)===1?0:1;
+        const a0=left*alpha(from), a1=right*alpha(from), a2=right*alpha(to), a3=left*alpha(to);
+        sunShadows.tri(a,b,c,ink,21,null,[0,a0,0,a1,0,a2]);
+        sunShadows.tri(a,c,d,ink,21,null,[0,a0,0,a2,0,a3]);
+      }
+    }
+  }
+  if (sunShadows.a.length) sunShadows.upload(true).draw();
 }
 function drawShadow(car) {
   shadowSoft.draw(car.ground, car.floorRot, bodyWhite, 0.49 * (1 - clamp(car.height * 0.36)));

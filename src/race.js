@@ -535,7 +535,35 @@ function billboard(b, pos, wx, h, c, tag) {
     u = mul(camera.up, h);
   b.face(sub(add(pos, u), r), add(add(pos, u), r), add(sub(pos, u), r), sub(sub(pos, u), r), c, tag);
 }
+// A short, speed-dependent wake behind each rear contact patch. Tying age
+// to simulation time keeps the mist still while paused.
+function sprayStrength(car) {
+  if (!config.motion || car.height > .06 || car.air || car.v < 12 ||
+      (theme.zone !== 2 && theme.zone !== 0) || area(car.s) === 'tunnel') return 0;
+  const exposure = theme.zone===2 ? rainExposure(car.s) : 1;
+  return exposure * clamp((car.v - 12) / 54) * (1 - clamp((car.s - player.s - 32) / 53));
+}
+function tyreSpray(cars) {
+  const count = highDetail() ? 7 : 3;
+  for (const car of cars) {
+    const speed = sprayStrength(car);
+    if (!speed) continue;
+    for (const side of [-1, 1]) {
+      for (let i=0; i<count; i++) {
+        const age = (curTime*3.9 + i/count + (side+1)*.15 + car.skin*.141) % 1;
+        const spread = (.22 + .48*age)*speed;
+        const dx = side*(.92 + age*speed*.53) + sin(13*i+car.skin)*age*.18;
+        const behind = 1.64 + age*(.84+speed*3.6);
+        if (area(car.s-behind)==='tunnel') continue;
+        const p = add(car.ground, dir(car.floorRot, [dx,.09+age*speed*.60,behind]));
+        const color = theme.zone===2 ? [ .48,.66,.88 ] : [.92,.96,1.];
+        billboard(clouds,p,spread*(1-age*.48),spread*.69,color,19);
+      }
+    }
+  }
+}
 function drawParticles(cars) {
+  tyreSpray(cars);
   for (let part of flashes) {
     let t = part.life / part.start;
     if (part.kind === 0) {
@@ -606,13 +634,20 @@ function paintScene() {
   const visible = idle || config.cam < 2 || crash.external ||
     (state === 'count' && countdown > 2.2 && config.cam!==3 && !live.racing);
   if (visible && !crash.active) cars.push(player);
-  beginFrame(cameraForState());
+  const view = cameraForState();
+  roadMirror.render(view, cars);
+  beginFrame(view);
   drawWorld(s, false);
   if (!idle && s < 74 && !freeRide()) startArch.draw();
   for (let c of cars) drawCar(c);
+  if (crash.active) {
+    const roof = area(s)==='tunnel';
+    gl.uniform4f(uniforms.laneLight, ...at(s,0,roof?7:40),roof?1:0);
+  }
   if (crash.active) crash.draw();
   blending(1);
   drawWorld(s, true);
+  castBodyShadows(cars);
   for (let c of cars) drawShadow(c);
   if (crash.active) crash.shadows();
   drawParticles(cars);

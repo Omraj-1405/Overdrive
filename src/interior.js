@@ -261,6 +261,12 @@ function cockpit(w, h) {
   const c = ctx;
   c.save();
   const thread = threads[config.thread];
+  const tunnel = area(player.s) === 'tunnel';
+  const dark = theme.night || tunnel;
+  const sunSide = dot(camera.side, theme.sun);
+  const lampGap = tunnel ? 8 : 40;
+  const lightPhase = TAU * localS(player.s) / lampGap;
+  const wash = config.motion ? .45+.55*pow(.5+.5*cos(lightPhase),3) : .64;
   const dash = c.createLinearGradient(0, h * 0.67, 0, h);
   [
     [0, '#525766'],
@@ -280,10 +286,29 @@ function cockpit(w, h) {
     c.lineTo(0.12 * w, h * 0.79);
     c.lineTo(0, h);
     c.closePath();
-    c.fillStyle = '#0d131e';
+    const pillar=c.createLinearGradient(0,0,w*.145,h*.034);
+    pillar.addColorStop(0,'#050810');
+    pillar.addColorStop(.54,'#111824');
+    pillar.addColorStop(.83,'#273041');
+    pillar.addColorStop(1,'#0c1118');
+    c.fillStyle = pillar;
     c.fill();
-    c.lineWidth = 5;
+    c.lineWidth = max(2,h*.005);
     c.strokeStyle = '#353d49';
+    c.stroke();
+    c.save();
+    c.globalAlpha = dark ? .30*wash : .14+.16*max(0,k*sunSide);
+    c.strokeStyle = dark ? (k<0?'#ff5ea6':'#69dfff') : '#ffefd1';
+    c.lineWidth = max(1,h*.002);
+    c.shadowBlur=8;
+    c.shadowColor=c.strokeStyle;
+    c.stroke();
+    c.restore();
+    c.beginPath();
+    c.moveTo(w*.162,0);
+    c.lineTo(w*.014,h*.567);
+    c.lineWidth=max(1,h*.0025);
+    c.strokeStyle='#02050a';
     c.stroke();
     c.restore();
   }
@@ -301,6 +326,17 @@ function cockpit(w, h) {
   c.strokeStyle = '#79808c';
   c.stroke();
   c.clip();
+  // The dashboard picks up a soft reflection from sun or passing lamps.
+  const skyWash=c.createLinearGradient(0,0,w,0);
+  const glow=dark ? ['#ff3e8a','#48ddff'] : ['#9ecbff','#ffbe76'];
+  skyWash.addColorStop(0, glow[dark || sunSide>0 ? 0 : 1]);
+  skyWash.addColorStop(.47, '#21253500');
+  skyWash.addColorStop(.53, '#21253500');
+  skyWash.addColorStop(1, glow[dark || sunSide>0 ? 1 : 0]);
+  c.globalAlpha=dark ? .26*wash : .14;
+  c.fillStyle=skyWash;
+  c.fillRect(0,.64*h,w,.36*h);
+  c.globalAlpha=1;
   c.lineWidth = 0.65;
   for (let i = -h; i < w; i += config.trim === 0 ? 6 : 12) {
     c.beginPath();
@@ -318,6 +354,25 @@ function cockpit(w, h) {
   c.shadowBlur = 10;
   c.stroke();
   c.restore();
+  // Recessed side vents stay outside the wheel and instrument cluster.
+  if (w > h * 1.15) for(const k of [-1,1]) {
+    c.save();
+    c.translate(k<0?w*.16:w*.84,h*.923);
+    c.scale(-k,1);
+    c.transform(1,.082,-.22,1,0,0);
+    const width=min(w*.15,h*.29);
+    c.fillStyle='#454d5c';
+    c.fillRect(-width*.51,-h*.032,width*1.02,h*.059);
+    c.fillStyle='#060b13';
+    c.fillRect(-width*.5,-h*.029,width,h*.054);
+    for(let i=0;i<4;i++){
+      c.fillStyle=i===0?'#445366':'#283443';
+      c.fillRect(-width*.49,h*(-.021+i*.011),width*.98,max(1,h*.0024));
+    }
+    c.fillStyle='#77818d';
+    c.fillRect(-width*.064,-.012*h,width*.13,.013*h);
+    c.restore();
+  }
   let speed = round(player.v * 3.6),
     gear = min(8, floor(speed / 48) + 1);
   const radius = min(h*.218,w*.258);
@@ -419,6 +474,8 @@ function openCabin() {
 function weather(w, h) {
   const zone = theme.zone;
   if (![0, 2, 6].includes(zone) || area(player.s) === 'tunnel') return;
+  const exposure = zone===2 ? rainExposure(player.s) : 1;
+  if (exposure===0) return;
   const count = zone === 2 ? 160 : zone === 0 ? 92 : 48,
     t = config.motion ? curTime : 0;
   ctx.save();
@@ -429,19 +486,37 @@ function weather(w, h) {
     let y =
       ((((i * 0.23864 + t * k * (zone === 2 ? 0.92 : zone === 6 ? -0.18 : 0.14)) % 1) + 1) % 1) * h;
     if (zone === 0) x += 10 * sin(t * 2 + i * 31);
-    ctx.globalAlpha = ((i % 5) + 1) * 0.092;
+    ctx.globalAlpha = ((i % 5) + 1) * 0.092 * exposure;
     ctx.beginPath();
     ctx.moveTo(x, y);
     if (zone === 2) {
       ctx.strokeStyle = '#b3e0ff';
       ctx.lineWidth = 0.7 * k;
-      ctx.lineTo(x - 2, y + (10 + player.v * 0.05) * k);
+      const airflow = config.motion ? clamp(player.v/76) : 0;
+      ctx.lineTo(x - 2 + (x/w-.5)*airflow*21, y + (10 + airflow*5) * k);
     } else {
       ctx.strokeStyle = zone === 6 ? '#ff9941' : '#edfcff';
       ctx.lineWidth = k * 1.5;
       ctx.lineTo(x + 1, y + 1.2 * k);
     }
     ctx.stroke();
+  }
+  // Small beads gather around the windscreen edge, outside the line of sight.
+  if(zone===2 && config.cam===3 && !crash.external && highDetail()) {
+    ctx.lineWidth=1;
+    const speed=clamp(player.v/65);
+    for(let i=1;i<52;i++){
+      const front=(i*.618034)%1;
+      const k=1+((i*31)%7)*.35;
+      const y=((i*.2798+t*.016*(1-speed*1.3)*k)%1+1)%1;
+      const x=i%3===0?front:(i%2?.04+.22*front:.96-.22*front);
+      const cy=i%3===0?y*.125:y*.69;
+      ctx.globalAlpha=.49*exposure;
+      ctx.strokeStyle='#0b193a';
+      ctx.beginPath();ctx.arc(w*x,h*cy,k,0,PI);ctx.stroke();
+      ctx.strokeStyle='#c9ecff';
+      ctx.beginPath();ctx.arc(w*x,h*cy,k,PI,PI*1.69);ctx.stroke();
+    }
   }
   ctx.restore();
 }
