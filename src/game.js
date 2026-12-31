@@ -532,7 +532,7 @@ function effects() {
   ctx.clearRect(0, 0, w, h);
   let idle = state === 'home' || state === 'garage';
   const sun = project(add(camera.pos, mul(theme.sun, 200)));
-  if (sun && area(player.s) !== 'tunnel' && sun[0] > 0 && sun[0] < w && sun[1] > 0 && sun[1] < h) {
+  if (sun && !theme.night && area(player.s) !== 'tunnel' && sun[0] > 0 && sun[0] < w && sun[1] > 0 && sun[1] < h) {
     let x = sun[0],
       y = sun[1],
       r = h * 0.54;
@@ -541,7 +541,7 @@ function effects() {
     halo.addColorStop(0.33, '#ff763e23');
     halo.addColorStop(1, '#ff823600');
     ctx.globalCompositeOperation = 'screen';
-    ctx.globalAlpha = theme.night ? 0.45 : idle ? 1 : 0.45;
+    ctx.globalAlpha = idle ? .89 : .39;
     ctx.fillStyle = halo;
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
     ctx.globalAlpha = 1;

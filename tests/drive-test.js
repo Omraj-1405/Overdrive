@@ -232,6 +232,32 @@ for (let j = 0; j < routes.length; j++) {
   }
   config.cam = j % 4;
   sampleCamera();
+  // Test the graphics math independently of the headless WebGL stand-in.
+  {
+    const s = theme.length * .28, plane = at(s), normal = basis(yawAt(s),slope(s)).slice(3,6);
+    const eye = aim(add(plane,[0,3,5]),plane,65);
+    const reflected = reflectedCamera(eye,plane,normal);
+    const twice = reflectedCamera(reflected,plane,normal);
+    for(const k of ['pos','fw','up','side']) assert(Math.hypot(...sub(twice[k],eye[k])) < 1e-7);
+    assert(dot(sub(reflected.pos,plane),normal)<0, 'Wet camera must stay below the surface');
+    const savedMotion = config.motion, savedQuality = config.quality;
+    const moving = {...player, v:54, height:0, air:false, s:12};
+    config.motion = true;
+    assert.equal(sprayStrength(moving)>0, [0,2].includes(theme.zone));
+    assert.equal(sprayStrength({...moving,air:true}),0);
+    assert.equal(sprayStrength({...moving,v:0}),0);
+    assert.equal(sprayStrength({...moving,s:theme.length*.48}),0);
+    assert.equal(rainExposure(theme.length*.48),0);
+    assert.equal(rainExposure(theme.length+12),theme.zone===2 ? 1 : 0);
+    config.motion = false;
+    assert.equal(sprayStrength(moving),0);
+    config.quality = 2;
+    assert.equal(highDetail(),false);
+    config.quality = 1;
+    assert.equal(highDetail(),true);
+    config.motion = savedMotion;
+    config.quality = savedQuality;
+  }
   render();
   let pad = pads.find((p) => !p.ramp);
   player.s = pad.s;
@@ -260,6 +286,7 @@ for (let j = 0; j < routes.length; j++) {
   assert(world.has(0) && world.has(-1));
   assert.equal(player.s, 0);
 }
+log('Mirror plane, tunnel exposure, spray, motion and graphics quality checks passed.');
 log('Geometry, lap seams, race modes, all car meshes, weather, jumps, restart and camera tests passed.');
 changeMode(0);
 for (let i = 0; i < tours.length; i++) {

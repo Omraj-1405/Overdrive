@@ -72,7 +72,7 @@ function shader(vs, fs) {
 const common = `
 uniform vec3 cam,side,up,fw,sun,sky,haze,sunset,light;
 uniform vec2 shift,lens;
-uniform float night,clock,mode;
+uniform float night,clock,mode,detail;
 uniform vec3 headPos,headDir;
 uniform sampler2D noiseTex;
 float noise(vec2 p){return texture(noiseTex,p/256.).r;}
@@ -99,14 +99,30 @@ void main(){
  vec2 h=(screen-shift)/lens;vec3 r=normalize(fw+side*h.x+up*h.y);
  float s=max(dot(sun,r),0.);
  vec3 c=atmosphere(r);
- vec2 cloudUV=(r.xz/(abs(r.y)+.065))*vec2(1.3,3.8)+vec2(clock*.002,36.);
- float cloud=fBm(cloudUV);
- float alpha=smoothstep(.49,.74,cloud)*smoothstep(.012,.23,r.y);
- c=mix(c,mix(mix(vec3(.99,.73,.63),vec3(1.),s),vec3(.27,.12,.45),night),alpha*.76);
- c+=light*(1.-smoothstep(.028,.029,length(r-sun)))*vec3(1.25,1.18,1.)+light*.45*pow(s,1100.);
- if(night>.1 && r.y>.05){
+ // Distinct cloud bases, a warm rim on the sunward edge and thin high cirrus.
+ vec2 p=r.xz/(max(r.y,0.)+.077);
+ vec2 uvSky=p*vec2(1.9,4.2)+vec2(clock*.013,36.);
+ float wisps=fBm(uvSky), sunward=pow(s,7.);
+ float body=smoothstep(.428,.724,wisps);
+ float cloudAlpha=body*smoothstep(.006,.16,r.y);
+ float rim=smoothstep(.035,.19,wisps-.4)*(1.-smoothstep(.55,.69,wisps));
+ vec3 cloudLight=mix(mix(vec3(.97,.81,.82),vec3(.53,.61,.80),body),
+                      vec3(.22,.18,.41),night);
+ cloudLight+=light*(.18+sunward*.72)*(1.-body*.64)+rim*sunset*.33;
+ if(mode==4.){
+   cloudLight=vec3(.12,.17,.29)+sunset*.29*(1.-body);
+   cloudAlpha=mix(.49,.91,body);
+ }
+ c=mix(c,cloudLight,cloudAlpha*.91);
+ if(detail>.5){
+   float cirrus=fBm(uvSky*vec2(.55,2.6)+vec2(57.,clock*.008));
+   c+=mix(light,vec3(.39,.42,.9),night)*smoothstep(.54,.83,cirrus)*.21*smoothstep(.02,.14,r.y);
+ }
+ float disc=1.-smoothstep(.025,.0265,length(r-sun));
+ c+=light*(disc*vec3(1.25,1.18,1.)+pow(s,1100.)*.42)*(1.-.73*cloudAlpha);
+ if(night>.1 && r.y>.05 && mode!=4.){
   vec2 star=r.xy*400.;float n=noise(floor(star)+.5);
-  c+=smoothstep(.993,1.,n)*(1.-smoothstep(.02,.32,length(fract(star)-.5)))*.9;
+  c+=smoothstep(.993,1.,n)*(1.-smoothstep(.02,.35,length(fract(star)-.5)))*.86*(1.-cloudAlpha);
  }
  float ang=atan(r.x,-r.z);
  if(r.y<.32){
@@ -120,17 +136,24 @@ void main(){
    if(mode==3.)rock=mix(vec3(.99),vec3(.47,.61,.75),j/3.);else if(mode==5.)rock=mix(vec3(.26,.11,.16),vec3(.61,.22,.12),j/3.);else if(mode==2.)rock=mix(vec3(.86,.44,.28),vec3(.43,.19,.16),j/3.);
    rock=mix(rock,vec3(.078,.052,.2),night*.85);
    rock=mix(rock,mix(haze,sunset,s*s),(.49-.113*j)+.21*pow(s,10.));
-   rock+=light*.11*pow(s,60.);
+      // Lighter ridges recede into the haze. The faces share the road's sun direction.
+   float edge=clamp((ht-r.y)*8.,0.,1.);
+   float facet=noise(vec2(a*11.+r.y*17.,j+3.));
+   rock+=light*(.11*pow(s,60.)+.16*(facet-.48)*(1.-night));
+   rock=mix(rock,mix(haze,sunset,sunward),(.08+.24*edge)*(1.-.48*night));
+   if(mode==3.)rock+=vec3(.26,.25,.21)*smoothstep(.11,.19,r.y+facet*.055);
    if(r.y<ht)c=rock;
   }
  }
  if(r.y<-.018){
-  vec2 pos=r.xz/(-r.y);
+  vec2 pos=r.xz/(-r.y)+cam.xz*.018;
   float sparkle=noise(pos*vec2(4.,28.)+vec2(0.,clock*.46))*.65+noise(pos*vec2(12.,63.)-clock*.37)*.35;
   float path=pow(max(0.,dot(normalize(r.xz),normalize(sun.xz))),35.);
   c=mix(vec3(.017,.27,.39),haze,.23+sparkle*.32);
   c=mix(c,vec3(.035,.067,.17)+sky*.32* sparkle,night);
-  c+=light*(sparkle*path*.46+smoothstep(.52,.8,sparkle)*path*.85);
+  c=mix(c,haze,.19*(1.-smoothstep(.018,.097,-r.y)));
+   c+=light*(sparkle*path*.39+smoothstep(.55,.82,sparkle)*path*.79);
+   c+=vec3(.69,.85,1.)*smoothstep(.72,.9,sparkle)*.24;
   if(mode==3.)c=vec3(.79,.85,.92)*(.93+sparkle*.06);else if(mode==5.)c=mix(vec3(.20,.05,.03),vec3(1.,.24,.01),sparkle);else if(mode==2.)c=vec3(.64,.34,.19)*(sparkle*.25+.7);
  }
  float halo=pow(s,92.)*.17+pow(s,17.)*.09;
@@ -166,69 +189,142 @@ uniform sampler2D labels;
 uniform vec3 paint;
 uniform float fade;
 uniform float shieldPulse;
+uniform vec4 laneLight; // nearest overhead light in world space and tunnel factor
+uniform sampler2D mirrorMap;
+uniform vec2 mirrorPixel;
+uniform float mirrorAmount;
+uniform vec3 origin;
+uniform mat3 basis;
+// Approximate the horizon and overhanging light strips on curved panels.
+// The view changes with each panel normal, even while rotating a parked car.
 vec3 env(vec3 r){
  float y=r.y;
- vec3 upper=mix(haze,sky,smoothstep(0.,.64,y));
- vec3 below=mix(vec3(.086,.09,.128),vec3(.31,.31,.35),(1.-smoothstep(-.98,-.20,y)));
- below*=1.-.62*night;
- float strip=sin(atan(r.x,r.z)*17.+pos.z*.15)*.04;
- vec3 c=mix(below,upper,smoothstep(.06+strip,.10+strip,y));
- c+=vec3(.25,.25,.27)*(1.-smoothstep(.0,.047,abs(y+.2)))*(.78+.22*sin(r.x*15.));
- c+=light*pow(max(0.,dot(r,sun)),24.)*1.05;
+ vec3 below=mix(vec3(.066,.079,.113),vec3(.30,.28,.32),smoothstep(-.9,.0,y))*(1.-.7*night);
+ vec3 upper=atmosphere(r);
+ float az=atan(r.x,r.z)*6.+pos.z*.022;
+ float ridge=.023+.096*noise(vec2(az,14.))+.043*noise(vec2(az*3.,17.));
+ float city=step(.5,night);
+ float skyline=mix(ridge,.13+.39*noise(vec2(floor(az*1.9)+.5,3.5)),city);
+ vec3 c=mix(below,upper,smoothstep(skyline-.018,skyline+.022,y));
+ float skylineRim=1.-smoothstep(0.,.045,abs(y-skyline));
+ c+=vec3(.36,.4,.47)*skylineRim;
+ c+=light*pow(max(0.,dot(r,sun)),32.)*.92;
+ if(night>.5) {
+   float windows=step(.76,noise(floor(vec2(az*9.,y*31.))+.5));
+   c+=vec3(.34,.72,1.)*windows*step(y,skyline)*smoothstep(.0,.12,y)*.68;
+ }
  return c;
 }
 void main(){
  vec3 V=normalize(cam-pos);vec3 n=normalize(N);if(dot(n,V)<0.)n=-n;
- float nl=max(0.,dot(n,sun));float f=pow(1.-max(0.,dot(n,V)),3.);
+ float nl=max(0.,dot(n,sun));float f=pow(clamp(1.-dot(n,V),0.,1.),3.);
  
  vec3 r=reflect(-V,n);
  vec3 l=vec3(.63,.68,.80)+.2*n.y+nl*light*.52;
  l=mix(l,vec3(.38,.43,.7)+.3*n.y+nl*light*.54,night);
  vec3 c=C*l;float alpha=1.;
  if(type==1 || type==2 || type==3 || type==14){
+  vec3 local=transpose(basis)*(pos-origin);
   vec3 field=env(r);
-  float hl=max(dot(r,sun),0.);
+  float cover=laneLight.w;
+  float hl=max(dot(r,sun),0.)*(1.-cover);
+  float cabin=max(night,cover);
+  vec3 lamp=laneLight.xyz-pos;
+  float overhead=exp2(-dot(lamp,lamp)*.011);
+  vec3 strips=mix(vec3(1.,.075,.31),vec3(.05,.78,1.),smoothstep(-.12,.12,r.x));
+  vec3 indoor=vec3(.055,.069,.12)+strips*pow(abs(r.x),6.)*.7;
+  indoor+=vec3(.65,.92,1.)*pow(max(0.,r.y),15.);
+  field=mix(field,indoor,cover);
+  vec3 key=mix(light,vec3(.65,.85,1.),cabin);
+  float glint=pow(max(0.,dot(normalize(lamp),r)),24.)*overhead;
+  float lip=smoothstep(.02,.82,local.y);
+  vec3 skyKey=mix(vec3(.87,.93,1.),vec3(.23,.75,1.),cabin);
   if(type==1 || type==14){
    vec3 base=type==1?paint*C:C;
-   float band=smoothstep(-.08,.28,n.y);
-   c=base*(.64+.41*band+.34*nl+.15*n.y)*mix(vec3(1.,.98,1.),vec3(.69,.64,1.),night);
-   c+=base*.09*pow(max(n.y,0.),4.);
-   c*=.95+.17*smoothstep(.0,.05,r.y);
-   c=mix(c,field,.15+f*.55);
-   float clearcoat=pow(max(0.,1.-abs(r.y-.098-.018*sin(pos.x*1.4+pos.z*.83))),68.);
-   c+=mix(vec3(.81,.91,1.),vec3(.34,.78,1.),night)*clearcoat*(.11+.38*f);
-   c+=light*pow(hl,110.)*.4;
-   c*=mix(.74,1.,smoothstep(-.7,.18,n.y));
-   c+=field*pow(max(0.,1.-abs(r.y-.22)),32.)*.32;
-   c+=light*(pow(hl,50.)*.39+pow(hl,400.)*.7);
-   c+=night*mix(vec3(1.,.04,.21),vec3(.03,.64,1.),smoothstep(-.49,.51,r.x))*smoothstep(.74,.96,abs(r.x))*.36;
-   c+=night*vec3(.22,.18,.36)*max(0.,r.y)*smoothstep(.74,1.,sin(pos.z*.8));
-   c+=vec3(.17,.18,.22)*smoothstep(.99,1.,dot(r,normalize(vec3(-.8,.42,.13))));
+   float band=smoothstep(-.18,.58,n.y);
+   vec3 fill=mix(vec3(.91,.96,1.07),vec3(.57,.60,.91),cabin);
+   c=base*(fill*(.48+.65*band)+key*(.39*nl*(1.-cover)+overhead*cabin*.54));
+   c*=mix(.63,1.,lip);
+   // Pigmented base under a narrow, colourless clear coat.
+   c=mix(c,field,.085+.45*f+.072*band);
+   c+=field*pow(max(0.,1.-abs(r.y-.18)),25.)*(.24+.19*f);
+   c+=key*(.30*pow(hl,30.)+.83*pow(hl,255.)+glint*.84*cabin);
+   c+=strips*cabin*(.10+.57*f)*smoothstep(.55,.95,abs(r.x));
+   c+=base*overhead*cabin*.12;
+   float edgeLight=abs(r.y-.34+.18*r.x+.053*local.z);
+   c+=skyKey*.19*pow(max(0.,1.-edgeLight),17.)*band;
+   c+=base*.13*lip*(1.-cabin*.35);
+   c+=vec3(.16,.21,.25)*smoothstep(.985,1.,dot(r,normalize(vec3(-.8,.42,.13))));
   }else if(type==2){
-   c=mix(C*.45,field,.23+f*.62)+light*pow(hl,220.)*.54;
-   c*=vec3(.56,.76,.99);c+=vec3(.11,.14,.17)*(1.-smoothstep(.0,.08,abs(r.y-.052)));
-  }else c=C*(.24+.85*field)+.6*pow(hl,120.);
+   c=mix(C*.41,field,.29+.60*f)*vec3(.62,.82,.99);
+   c+=key*(pow(hl,165.)*.65+glint*.86*cabin);
+   c+=vec3(.12,.17,.23)*(1.-smoothstep(.0,.065,abs(r.y-.05)));
+   c+=strips*cabin*pow(abs(r.x),5.)*.30;
+   float band=1.-smoothstep(.0,.048,abs(r.y-.23+.115*r.z));
+   c+=vec3(.39,.57,.74)*(.24*band+.08*max(0.,n.y));
+   c+=mix(sunset,sky,.43)*smoothstep(.05,.40,local.y-.72)*.13;
+  }else{
+   // Satin carbon and polished metal have different highlight widths.
+   float metal=smoothstep(.21,.41,C.r);
+   c=C*(.33+.89*field)+field*(.045+.19*f)*lip;
+   c+=key*(.30+.34*metal)*(pow(hl,mix(37.,142.,metal))+glint*cabin);
+   c+=strips*cabin*f*.15;
+  }
  }else if(type==4){
-  vec2 map=pos.xz;
+  // Track coordinates are in metres along the lap, including bends.
   float d=length(cam-pos);
-  float grit=(noise(map*58.)-.5)*.17+(noise(map*13.)-.5)*.09+(noise(map*2.)-.5)*.051;
-  float streak=noise(vec2(uv.x*8.,pos.z*.061))-.5;
-  float outEdge=smoothstep(7.2,9.8,abs(uv.x));
-  float rubber=smoothstep(.62,1.,cos(uv.x*3.14159));
-  c=C+grit*(.92-.66*smoothstep(8.,54.,d))+streak*.05-.029*rubber;
-  c*=1.-outEdge*.53;
-  c*=mix(vec3(1.),vec3(.45,.43,.61),night);
-  c+=vec3(.38,.47,.58)*f*.21;
-  c+=light*pow(max(0.,dot(r,sun)),29.)*(.21+grit*.93+streak*.08);
-  vec3 neons=mix(vec3(.95,.02,.22),vec3(.0,.72,1.),step(.0,uv.x));
-  float reflectMask=clamp(streak*.5+grit+.76,0.,1.);
-  float brightness=max(night,1.-smoothstep(.125,.18,C.r));
-  float shine=(.48+.36*pow(.5+.5*sin(pos.z*.78),3.))*reflectMask;
-  c+=brightness*pow(abs(uv.x)*.103,2.45)*neons*shine*.64;
-  c+=night*pow(clamp(1.-abs(abs(uv.x)-5.75)*.22,0.,1.),3.)*shine*vec3(.065,.095,.21);
-  c+=.024*brightness*vec3(.6,.64,1.)*cos(pos.z*.7854);
-  c+=.031*vec3(.8,.89,.99)*reflectMask*pow(.5+.5*sin(uv.x*2.37),6.);
-  c*=1.-.15*pow(abs(uv.x)*.105,2.);
+  float nearRoad=1.-smoothstep(9.,54.,d);
+  float fine=1.-smoothstep(.4,2.4,length(fwidth(uv*18.)));
+  float grit=(noise(uv*38.)-.5)*.126*fine+(noise(uv*8.)-.5)*.086*nearRoad;
+  float patchValue=noise(uv*vec2(.41,.18));
+  float streak=noise(uv*vec2(9.,.12))-.5;
+  float edge=smoothstep(7.1,9.6,abs(uv.x));
+  float track=abs(fract(uv.x*.25+.01*streak)-.5)*4.;
+  float wear=1.-smoothstep(.06,.49,abs(track-.94));
+  float rubber=wear*(.54+.43*noise(uv*vec2(.61,.042)));
+  float inside=1.-smoothstep(.13,.18,C.r);
+  float brightness=max(night,inside);
+  float wet=mode==4.?1.-inside:0.;
+  float blade=1.-smoothstep(.015,.045+fwidth(uv.x),abs(track-1.63+.016*streak));
+  float aggregate=grit+streak*.052+patchValue*.046-.024;
+  c=C+aggregate*(.46+.54*nearRoad)-(.046*rubber+.026*blade*nearRoad);
+  c*=mix(vec3(1.),vec3(.39,.41,.58),night)*(1.-edge*.46);
+  c+=vec3(.35,.47,.68)*f*.21;
+  float sunGloss=pow(max(0.,dot(r,sun)),34.);
+  // Daylight grazes the road at sunset. Thin patch seams break the sheen.
+  float seal=abs(fract(uv.y*.042+.12*patchValue+.016*streak)-.5);
+  c*=1.-.145*(1.-smoothstep(.0004,.0026+fwidth(uv.y)*.017,seal))*nearRoad;
+  c+=light*(.017+.036*patchValue)*f*(1.-brightness);
+  c+=light*sunGloss*(.26+aggregate*.98+.087*rubber)*(1.-brightness);
+  vec3 neons=mix(vec3(.98,.03,.26),vec3(.02,.72,1.),step(.0,uv.x));
+  float reflectMask=clamp(.76+streak*.52+grit+.12*patchValue,0.,1.);
+  float shine=(.58+.28*pow(.5+.5*cos(uv.y*.785398),3.))*reflectMask;
+  float border=pow(clamp(abs(uv.x)*.104,0.,1.),2.45);
+  c+=brightness*border*neons*shine*(.49+.21*wet);
+  // Pools follow the 40 m lamps. Tunnels have an 8 m light rhythm.
+  float gap=mix(40.,8.,inside);
+  float ds=abs(mod(uv.y+.5*gap,gap)-.5*gap);
+  float footprint=abs(abs(uv.x)-6.8);
+  float lampMask=mix(step(20.,uv.y),1.,inside);
+  float pool=exp2(-.026*ds*ds-.071*footprint*footprint)*lampMask;
+  c+=brightness*pool*mix(vec3(.10,.16,.24),neons*.14,inside)*reflectMask;
+  c+=inside*.036*vec3(.61,.72,1.)*(.5+.5*cos(uv.y*.785398));
+  if(wet>.0){
+    float puddle=smoothstep(.29,.76,patchValue+aggregate*.85-rubber*.13);
+    float film=clamp(.34+.49*puddle+f*.33-rubber*.15,0.,.95);
+    vec3 reflected=mix(haze*.62,sky,.35)+neons*(.13+.62*pool)*border;
+    if(mirrorAmount>.0 && d<78.){
+      vec2 screen=gl_FragCoord.xy*mirrorPixel;
+      float ripple=noise(uv*vec2(3.,16.))-.5;
+      vec2 scatter=vec2(streak*.013,ripple*.043+grit*.26)*(1.23-puddle*.7);
+      vec2 tex=screen+scatter*nearRoad;
+      vec3 sampleA=texture(mirrorMap,tex).rgb;
+      vec3 sampleB=texture(mirrorMap,tex+vec2(0.,.016*nearRoad)).rgb;
+      reflected=mix(reflected,mix(sampleA,sampleB,.31),mirrorAmount*(1.-smoothstep(28.,78.,d)));
+    }
+    c=mix(c*.79,reflected,film*.68)+.033*film*vec3(.44,.66,1.);
+    c+=neons*border*(.14+.49*puddle)*shine;
+  }
   // Twin cones are projected in road space, so they follow the cockpit in curves.
   vec2 offset=pos.xz-headPos.xz;
   float front=dot(offset,headDir.xz);
@@ -239,25 +335,33 @@ void main(){
   float lamp=exp2(-abs(abs(lateral)-.81)*1.8-abs(front+3.9)*.73);
   c+=vec3(.74,.035,.012)*lamp*brightness;
   c*=1.-.10*(1.-smoothstep(.07,.51,abs(abs(uv.x)-.92)))*(1.-smoothstep(6.,52.,d));
-if(mode==4.){
-  float pool=smoothstep(.39,.64,noise(map*.37)+grit*.4);
-  c=mix(c,env(r)*.54, pool*clamp(f*.49,0.,.48));
-  float wet=clamp(.65+noise(map*.72)*.48+grit,0.,1.); float streaks=pow(.5+.5*sin(uv.y*.33+sin(uv.x*2.)+.14*streak),5.);c+=neons*(.10+.67*streaks)*wet*pow(.23+abs(uv.x)*.07,1.6);c+=vec3(.27,.44,.67)*pow(f,2.)*wet;}
-if(mode==3.)c=mix(c,vec3(.83,.91,.99)+grit,.18+outEdge*.59);
-if(mode==5.)c+=vec3(.92,.12,.01)*outEdge*(.52+grit);
- 
+  if(mode==3. && inside<.5){
+    float snow=smoothstep(.34,.82,edge+.17*patchValue+streak*.21);
+    c=mix(c,vec3(.81,.89,.98)+grit,(.19+.69*snow)*(1.-.74*rubber));
+  }
+  if(mode==5. && inside<.5)c+=vec3(.92,.12,.01)*edge*(.52+grit);
  }else if(type==5)c=C;
  else if(type==6){
   vec2 q=abs(uv*2.-1.);
   alpha=(1.-smoothstep(.4,1.,length(max(q-.35,0.))/.65))*.92;
   c=C;
  }else if(type==7){
-  vec2 grid=uv*vec2(.59,.41);vec2 cell=fract(grid);
-  float w=step(.09,cell.x)*step(.26,cell.y)*step(cell.y,.82);
-  float k=noise(floor(grid)+.5);
-  c=mix(c,c*1.15+sky*.19,w);
-  c+=w*step(.77-night*.08,k)*mix(vec3(1.,.66,.35),vec3(.33,.84,1.),step(.91,k))*(night*.79+.21)*k;
-  c+=.4*w*light*pow(max(dot(r,sun),0.),16.);
+  // Glazed floor bands with correlated office lighting and filtered mullions.
+  vec2 grid=uv*vec2(.52,.32);
+  vec2 cell=fract(grid);
+  vec2 aa=clamp(fwidth(grid),vec2(.009),vec2(.49));
+  vec2 pane=1.-smoothstep(vec2(.436,.324)-aa*.5,vec2(.436,.324)+aa*.5,abs(cell-.5));
+  float w=pane.x*pane.y;
+  float block=noise(floor(grid*vec2(.24,1.))+.5+C.r*46.);
+  float k=noise(floor(grid)+.5+C.g*73.);
+  float lit=smoothstep(.56,.72,.68*k+.32*block);
+  float height=smoothstep(-1.,21.,pos.y);
+  vec3 paneColor=mix(haze,sky,clamp(.32+.58*r.y+.21*height,0.,1.));
+  c*=.62+.32*height;
+  c=mix(c,c*.47+paneColor*(.27+.17*height+.14*k),w);
+  vec3 room=mix(vec3(1.,.67,.36),vec3(.29,.74,1.),step(.52,block));
+  c+=w*lit*room*(night*.82+.13)*(.61+.42*k);
+  c+=.64*w*light*pow(max(dot(r,sun),0.),28.);
  }else if(type==8){c=C*mix(.1,1.,mod(floor(uv.x)+floor(uv.y),2.));}
  else if(type==9){c=C;alpha=.3;}
  else if(type==10 || type==15){
@@ -283,10 +387,34 @@ if(mode==5.)c+=vec3(.92,.12,.01)*outEdge*(.52+grit);
     alpha=(1.-smoothstep(.04,.94,dot(q,q)+.31-.62*turbulence))*.75;
     c=C*(.71+.59*turbulence);
   }
+  else if(type==18){
+    // Strata, seams and fluting stay anchored in the rock.
+    vec2 uvRock=vec2((pos.x+pos.z*.74)*.19,pos.y*.39);
+    float cut=noise(uvRock*vec2(.53,.32));
+    float layers=noise(vec2(.5,uvRock.y*2.6+cut*2.1));
+    float cracks=noise(uvRock*vec2(3.3,.51));
+    float vein=noise(uvRock*vec2(3.9,1.7)+vec2(cut,cracks)*1.6);
+    float relief=.68+.15*layers+.27*cracks+.24*vein;
+    if(mode==3.)relief=.65+.14*cracks+.17*vein+.12*cut;
+    c*=relief;
+    if(mode==5.)c+=vec3(.97,.16,.02)*smoothstep(.78,.97,vein+.12*cracks);
+  }else if(type==19){
+    vec2 q=uv*2.-1.;
+    alpha=(1.-smoothstep(.15,1.,dot(q,q)))*.29;
+    c=C;
+  }else if(type==21){
+    c=C;alpha=.39*uv.y;
+  }else if(type==20){
+    // Edge-lit service panels on the inside of the tunnel.
+    float joint=1.-smoothstep(.015,.051,abs(fract(uv.y*.25)-.5));
+    float flood=exp2(-1.4*abs(mod(uv.y+4.,8.)-4.));
+    c+=C*.25+vec3(.28,.42,.62)*flood*.43;
+    c*=1.-.51*joint;
+  }
  float dist=length(cam-pos);
- float fog=1.-exp(-max(0.,dist-13.)*(.0033+night*.00042));
+ float fog=1.-exp(-max(0.,dist-13.)*(.0030+night*.00028+(mode==4.?.00115:0.)));
  vec3 fogcolor=mix(haze,sunset,pow(max(dot(-V,sun),0.),3.))*.94;
- if(type==5)fog*=.75;
+ if(type==5)fog*=.68;
  c=mix(c,fogcolor,fog);
  c+=light*(.065*pow(max(0.,dot(-V,sun)),24.))*(.35+.65*fog);
  // A pulsing, translucent cyan car marks invulnerability. Screen-door
@@ -404,10 +532,154 @@ function use(program) {
   gl.uniform2fv(u.lens, a.lens);
   gl.uniform1f(u.night, theme.night);
   gl.uniform1f(u.mode, theme.zone === 0 ? 3 : theme.zone === 2 ? 4 : theme.zone === 6 ? 5 : theme.id);
-  gl.uniform1f(u.clock, curTime);
+  gl.uniform1f(u.clock, config.motion ? curTime : 0);
+  gl.uniform1f(u.detail, highDetail() ? 1 : 0);
+  if (u.laneLight) gl.uniform4f(u.laneLight, 0, 10000, 0, 0);
+  if (u.mirrorMap) {
+    gl.uniform1i(u.mirrorMap, 2);
+    gl.uniform2f(u.mirrorPixel, 1 / cv.width, 1 / cv.height);
+    gl.uniform1f(u.mirrorAmount, roadMirror.strength);
+  }
   gl.uniform1i(u.noiseTex, 0);
   if (u.labels) gl.uniform1i(u.labels, 1);
 }
+// Tunnel portals fade over a car length as the camera crosses them.
+function rainExposure(s) {
+  if (theme.zone !== 2) return 0;
+  const u = localS(s);
+  const entry = 4 * (floor(theme.length * .455 / 4) + 1);
+  const exit = 4 * Math.ceil(theme.length * .518 / 4);
+  return clamp(max(entry - u, u - exit) / 6);
+}
+// A small second camera looks up from the other side of the wet asphalt.
+// It only draws nearby opaque shapes. A separate shader avoids reading the
+// texture we are drawing to, and the road itself never occludes the reflection.
+function highDetail() {
+  return config.quality === 1 || (config.quality === 0 && scale >= .8);
+}
+function reflectedCamera(view, point, normal) {
+  const flip = v => sub(v, mul(normal, 2 * dot(v, normal)));
+  return {
+    ...view, pos: add(point, flip(sub(view.pos, point))),
+    fw: flip(view.fw), side: flip(view.side), up: flip(view.up),
+  };
+}
+const roadMirror = (() => {
+  let target, depth, program, width, height, unavailable = false;
+  const map = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE2);
+  gl.bindTexture(gl.TEXTURE_2D, map);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.activeTexture(gl.TEXTURE1);
+  function prepare() {
+    if (!program) {
+      program = shader(`
+        layout(location=0) in vec3 position;
+        layout(location=2) in vec3 tint;
+        layout(location=3) in vec3 params;
+        uniform vec3 cam,side,up,fw,origin,paint;
+        uniform vec2 lens,shift;
+        uniform mat3 basis;
+        uniform vec4 plane;
+        out vec3 color;
+        out vec2 windowUV;
+        out float height;
+        flat out int kind;
+        void main(){
+          kind=int(params.x+.1);
+          vec3 p=origin+basis*position;
+          vec3 v=p-cam;
+          float z=dot(fw,v);
+          height=dot(p,plane.xyz)+plane.w;
+          color=tint;
+          if(kind==1)color*=paint;
+          if(kind==5)color*=1.45;
+          else if(kind!=1)color*=.48;
+          windowUV=params.yz;
+          gl_Position=vec4(vec2(dot(v,side),dot(v,up))*lens+shift*z,z*1.00018-.18002,z);
+          if(kind==4 || kind==8 || kind==11)gl_Position=vec4(2.,2.,2.,1.);
+        }`, `
+        in vec3 color;
+        in vec2 windowUV;
+        in float height;
+        flat in int kind;
+        out vec4 frag;
+        void main(){
+          if(height<.04)discard;
+          vec3 c=color;
+          if(kind==7){
+            vec2 pane=fract(windowUV*vec2(.52,.32));
+            c+=step(.38,pane.y)*step(.19,pane.x)*vec3(.21,.39,.56);
+          }
+          frag=vec4(c,1.);
+        }`);
+      target = gl.createFramebuffer();
+      depth = gl.createRenderbuffer();
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+    const ratio = min(.38, 600 / max(cv.width, cv.height));
+    const w = max(1, round(cv.width * ratio)), h = max(1, round(cv.height * ratio));
+    if (w !== width || h !== height) {
+      width = w;
+      height = h;
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, map);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, map, 0);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        unavailable = true;
+        return false;
+      }
+    }
+    return true;
+  }
+  function render(view, cars) {
+    this.strength = 0;
+    if (theme.zone !== 2 || unavailable || !highDetail() || !worldProgram.u.mirrorMap) return;
+    const s = player.s;
+    // Fade at portals so a hard cut in the mirror cannot flash across the road.
+    const exposure = rainExposure(s);
+    if (!exposure) return;
+    const point = player.ground, normal = basis(yawAt(s), slope(s)).slice(3, 6);
+    try {
+      if (!prepare()) return;
+      camera = reflectedCamera(view, point, normal);
+      gl.viewport(0, 0, width, height);
+      gl.disable(gl.BLEND);
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
+      gl.clearColor(.12, .19, .32, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      use(program);
+      gl.uniform4f(uniforms.plane, ...normal, -dot(point, normal));
+      const i = roadIndex(s);
+      for (let j = i - 1; j <= i + 1; j++) world.get(j)?.mesh.draw();
+      if (s < 74 && !freeRide() && state !== 'home' && state !== 'garage') startArch.draw();
+      for (const car of cars) {
+        if (car.s - s > 64 || (car.player && crash.shielded)) continue;
+        meshFor(car).body.draw(car.pos, car.rot, paints[car.paint]);
+      }
+      this.strength = exposure;
+    } catch (err) {
+      // Optional reflections must never stop an otherwise playable race.
+      unavailable = true;
+      console.warn('Wet reflections unavailable', err);
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      camera = view;
+    }
+  }
+  return { render, strength: 0 };
+})();
 function beginFrame(cam) {
   camera = cam;
   gl.viewport(0, 0, cv.width, cv.height);

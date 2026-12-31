@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong><a href="https://omraj-1405.github.io/Overdrive/">Play Overdrive</a></strong> &nbsp; · &nbsp;
-  <a href="https://omraj-1405.github.io/Overdrive/media/lap.mp4">Watch 14 seconds of gameplay</a> &nbsp; · &nbsp;
+  <a href="https://omraj-1405.github.io/Overdrive/media/lap.mp4">Watch the original demo</a> &nbsp; · &nbsp;
   <a href="ARCHITECTURE.md">How it works</a> &nbsp; · &nbsp;
   <a href="CREDITS.md">Credits</a>
 </p>
@@ -18,6 +18,14 @@ A 3D arcade racer built with JavaScript, WebGL 2 and the Web Audio API. Draft be
 | [![Orange sports car chasing the field across the coastal bridge](media/chase.jpg)](media/chase.jpg) | [![The cockpit at 274 km/h among the lights of Neon Heights](media/cockpit.jpg)](media/cockpit.jpg) |
 
 [View the complete gallery](media/README.md)
+
+## Try the graphics update
+
+[![Rain on Tokyo Shibuya Nights, with traffic and neon signs reflected in the road](media/rain.jpg)](media/rain.jpg)
+
+Choose **Sprint** and open **Tokyo Shibuya Nights** to see wet roads, tyre spray and the light change at tunnel entrances. Press **C** to cycle through four cameras. On **Pacific Rush**, look across the bay for the observation wheel and sailboats.
+
+**Settings → Graphics** offers three options. High enables local reflections on wet roads. Adaptive reduces effects and resolution when frames take longer to draw. Performance keeps the road lighting and skips the extra camera. Turn off motion to stop the spray and moving clouds.
 
 ## Get on the grid
 
