@@ -1,8 +1,8 @@
 # Overdrive in motion
 
-[Play the game](https://omraj-1405.github.io/Overdrive/) · [Watch the 14-second demo](https://omraj-1405.github.io/Overdrive/media/lap.mp4) · [Back to the project](../README.md)
+[Play the game](https://omraj-1405.github.io/Overdrive/) · [Watch the original 14-second demo](https://omraj-1405.github.io/Overdrive/media/lap.mp4) · [Back to the project](../README.md)
 
-The silent demo uses scripted driving inputs on Pacific Rush, Neon Heights and Ember Ridge. These frames come from the game's WebGL renderer with the menu and racing HUD hidden.
+The original silent clip predates the graphics update. The stills below use the updated WebGL renderer and scripted driving inputs with the menu and racing HUD hidden.
 
 ## Pacific Rush
 
@@ -13,6 +13,10 @@ The silent demo uses scripted driving inputs on Pacific Rush, Neon Heights and E
 ![Cockpit view on the illuminated city course](cockpit.jpg)
 
 ![Chase view on the same circuit at night](midnight.jpg)
+
+## Tokyo Shibuya Nights
+
+![Racing through rain with reflections and tyre spray](rain.jpg)
 
 ## Ember Ridge
 
