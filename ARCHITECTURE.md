@@ -9,6 +9,14 @@ Start with [game.html](src/game.html) for the layout and script order. The game 
 3. [road.js](src/road.js) converts those coordinates into 3D positions and streams nearby scenery in sections. [engine.js](src/engine.js) draws the scene in WebGL 2. [car.js](src/car.js) supplies vehicle shapes and [interior.js](src/interior.js) draws the cockpit.
 4. The adaptive graphics setting checks frame rate over short intervals and adjusts render resolution. The physics step stays the same. A long interruption is capped at 125 ms of catch-up per frame.
 
+## How the graphics work
+
+Road shaders use metres across and along each strip. That keeps the rubber wear, lamp pools and water patches in the same place when you turn. The car shader treats glass, metal and painted panels separately. Daytime body shadows follow the sun and use the local track height.
+
+Rain has a second camera. It reflects the main view across the slope beneath the player and draws nearby opaque scenery and body shells into one small, reusable texture. That texture is at most 600 pixels along its longer side. A distorted sample on the road gives puddles their reflections. This is a local plane approximation, so the reflection fades with distance and at tunnel portals. It skips glass debris, wheel geometry and particles. Performance mode, Adaptive below 80% render scale and unsupported framebuffers use the lighter material without a second pass.
+
+For a visual check, run a one-lap Sprint on Pacific Rush and Tokyo Shibuya Nights. Compare chase and cockpit views. Cross a tunnel entrance, change quality, pause, resume and restart. Look for visible lane marks, dry sheltered asphalt, steady reflections and unobstructed speed readouts. The Node tests cover camera math and weather rules. A real WebGL 2 browser is needed to check the shaders.
+
 ## Passing and guardrails
 
 A gap beside an opponent can close before the driver reaches it. [rivals.js](src/rivals.js) looks 0.7 seconds ahead when checking a passing lane. It considers lateral motion and cars coming up from behind. When the driver commits, the target stays stable for 1.15 seconds. Drivers limit their closing speed while still behind the car ahead.
